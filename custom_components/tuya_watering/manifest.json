@@ -4,9 +4,9 @@
   "codeowners": ["@vijayarajng"],
   "config_flow": true,
   "documentation": "https://github.com/vijayarajng/Tuya-Watering",
-  "integration_type": "helper",
+  "integration_type": "device",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/vijayarajng/Tuya-Watering/issues",
   "requirements": [],
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

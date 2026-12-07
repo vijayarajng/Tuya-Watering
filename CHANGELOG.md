@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.1
+
+- Show the integration on the Integrations page. It was registered as a helper, so Home Assistant listed the entry under Helpers instead.
+
 ## 0.1.0
 
 - Schedule a LocalTuya watering device from Home Assistant.
