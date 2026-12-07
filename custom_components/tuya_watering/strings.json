@@ -77,7 +77,13 @@
   "services": {
     "water_now": {
       "name": "Water now",
-      "description": "Start one watering run. When Manual run restarts the interval is on, the next automatic run is one full interval after this request."
+      "description": "Start one watering run. When Manual run restarts the interval is on, the next automatic run is one full interval after this request.",
+      "fields": {
+        "device_id": {
+          "name": "Device",
+          "description": "Watering controller. Optional when only one controller is configured."
+        }
+      }
     }
   }
 }

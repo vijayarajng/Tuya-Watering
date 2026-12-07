@@ -1,4 +1,7 @@
 water_now:
-  target:
-    device:
-      integration: tuya_watering
+  fields:
+    device_id:
+      required: false
+      selector:
+        device:
+          integration: tuya_watering
