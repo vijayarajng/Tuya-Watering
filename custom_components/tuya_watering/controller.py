@@ -1,0 +1,287 @@
+"""Schedule and device writes for one watering controller."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime
+from typing import Callable, Literal
+
+from homeassistant.const import ATTR_ENTITY_ID, STATE_UNAVAILABLE, STATE_UNKNOWN
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.event import async_call_later, async_track_point_in_utc_time
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_DURATION,
+    CONF_ENTITY_ID,
+    CONF_INTERVAL,
+    CONF_RESET_ON_MANUAL,
+    DEFAULT_DURATION,
+    DEFAULT_INTERVAL,
+    DEFAULT_RESET_ON_MANUAL,
+    DOMAIN,
+    MAX_DURATION,
+    MIN_DURATION,
+    RETRY_SECONDS,
+    RUN_MARGIN_SECONDS,
+    STARTUP_GRACE_SECONDS,
+    STORAGE_VERSION,
+)
+from .schedule import anchor_after_run, is_due, next_run_at
+
+_LOGGER = logging.getLogger(__name__)
+
+Listener = Callable[[], None]
+RunResult = Literal["started", "busy", "unavailable", "failed"]
+
+
+class WateringController:
+    """Own the watering schedule for a single LocalTuya run-duration entity."""
+
+    def __init__(self, hass: HomeAssistant, entry) -> None:
+        """Initialize a controller for one config entry."""
+        self.hass = hass
+        self.entry = entry
+        self.schedule_anchor: datetime | None = None
+        self._last_run: datetime | None = None
+        self.running = False
+        self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self._listeners: list[Listener] = []
+        self._schedule_unsub: Callable[[], None] | None = None
+        self._busy_unsub: Callable[[], None] | None = None
+        self._unloaded = False
+        self._lock = asyncio.Lock()
+
+    @property
+    def entity_id(self) -> str:
+        """LocalTuya number entity that starts watering when written."""
+        return self.entry.options.get(CONF_ENTITY_ID, self.entry.data[CONF_ENTITY_ID])
+
+    @property
+    def duration(self) -> int:
+        """Configured run length in seconds."""
+        return int(self.entry.options.get(CONF_DURATION, DEFAULT_DURATION))
+
+    @property
+    def interval_hours(self) -> int:
+        """Configured hours between runs."""
+        return int(self.entry.options.get(CONF_INTERVAL, DEFAULT_INTERVAL))
+
+    @property
+    def reset_on_manual(self) -> bool:
+        """Whether a manual run moves the next automatic run by a full interval."""
+        return bool(self.entry.options.get(CONF_RESET_ON_MANUAL, DEFAULT_RESET_ON_MANUAL))
+
+    @property
+    def last_run(self) -> datetime | None:
+        """Time of the last successful watering request."""
+        return self._last_run
+
+    @property
+    def next_run(self) -> datetime | None:
+        """Time of the next scheduled request."""
+        if self.schedule_anchor is None:
+            return None
+        return next_run_at(self.schedule_anchor, self.interval_hours)
+
+    def add_listener(self, listener: Listener) -> Callable[[], None]:
+        """Subscribe to schedule changes. Returns an unsubscribe callback."""
+        self._listeners.append(listener)
+
+        def _remove() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return _remove
+
+    async def async_setup(self) -> None:
+        """Load the last anchor and arm the next run."""
+        stored = await self._store.async_load() or {}
+        self.schedule_anchor = _parse_stored_time(stored.get("schedule_anchor"))
+        self._last_run = _parse_stored_time(stored.get("last_run"))
+        if self.schedule_anchor is None:
+            legacy_anchor = _parse_stored_time(stored.get("anchor"))
+            self.schedule_anchor = legacy_anchor
+            if legacy_anchor is not None and stored.get("has_run"):
+                self._last_run = legacy_anchor
+        if self.schedule_anchor is None:
+            self.schedule_anchor = dt_util.utcnow()
+            self._last_run = None
+            await self._async_save()
+        self._arm_next()
+
+    async def async_shutdown(self) -> None:
+        """Cancel timers. A write already in flight may still finish."""
+        self._unloaded = True
+        self._cancel_schedule()
+        if self._busy_unsub is not None:
+            self._busy_unsub()
+            self._busy_unsub = None
+
+    async def async_water_now(self) -> None:
+        """Start one run from the button or service.
+
+        A press during an estimated run is ignored. That replaces the script
+        blueprint lockout.
+        """
+        result = await self.async_run(manual=True)
+        if result in ("busy", "started"):
+            return
+        if result == "unavailable":
+            raise HomeAssistantError(
+                f"{self.entity_id} is unavailable. Watering was not started."
+            )
+        raise HomeAssistantError("Watering was not started.")
+
+    async def async_run(self, *, manual: bool) -> RunResult:
+        """Write the configured duration once."""
+        async with self._lock:
+            if self._unloaded:
+                return "unavailable"
+            if self.running:
+                _LOGGER.info(
+                    "Ignored a watering request because a run is already in progress"
+                )
+                return "busy"
+            duration = self.duration
+            if duration < MIN_DURATION or duration > MAX_DURATION:
+                _LOGGER.error(
+                    "Run duration %s is outside %s-%s seconds. No request was sent",
+                    duration,
+                    MIN_DURATION,
+                    MAX_DURATION,
+                )
+                if not manual and not self._unloaded:
+                    self._arm_retry()
+                return "failed"
+            if not self._source_available():
+                if manual:
+                    _LOGGER.error(
+                        "Watering was not started because %s is unavailable",
+                        self.entity_id,
+                    )
+                else:
+                    _LOGGER.warning(
+                        "%s is unavailable. Retrying the due watering in %s seconds",
+                        self.entity_id,
+                        RETRY_SECONDS,
+                    )
+                    self._arm_retry()
+                return "unavailable"
+            self.running = True
+            self._cancel_schedule()
+
+        self._notify()
+        try:
+            await self.hass.services.async_call(
+                "number",
+                "set_value",
+                {ATTR_ENTITY_ID: self.entity_id, "value": duration},
+                blocking=True,
+            )
+        except HomeAssistantError:
+            _LOGGER.exception("Writing run duration to %s failed", self.entity_id)
+            self.running = False
+            self._notify()
+            if not self._unloaded:
+                if manual:
+                    self._arm_next()
+                else:
+                    self._arm_retry()
+            return "failed"
+
+        now = dt_util.utcnow()
+        self._last_run = now
+        if self.schedule_anchor is not None:
+            self.schedule_anchor = anchor_after_run(
+                self.schedule_anchor,
+                now,
+                manual=manual,
+                reset_on_manual=self.reset_on_manual,
+            )
+        await self._async_save()
+        if not self._unloaded:
+            self._arm_next()
+            self._busy_unsub = async_call_later(
+                self.hass, duration + RUN_MARGIN_SECONDS, self._async_clear_running
+            )
+        else:
+            self.running = False
+        self._notify()
+        _LOGGER.info(
+            "Started watering for %s seconds via %s. Next run at %s",
+            duration,
+            self.entity_id,
+            self.next_run,
+        )
+        return "started"
+
+    @callback
+    def _source_available(self) -> bool:
+        state = self.hass.states.get(self.entity_id)
+        return state is not None and state.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+
+    def _arm_next(self) -> None:
+        self._cancel_schedule()
+        if self.schedule_anchor is None or self._unloaded:
+            return
+        now = dt_util.utcnow()
+        if is_due(self.schedule_anchor, self.interval_hours, now):
+            _LOGGER.info(
+                "Watering is due. Waiting %s seconds for the device, then starting one run",
+                STARTUP_GRACE_SECONDS,
+            )
+            self._schedule_unsub = async_call_later(
+                self.hass, STARTUP_GRACE_SECONDS, self._async_on_schedule
+            )
+            return
+        nxt = next_run_at(self.schedule_anchor, self.interval_hours)
+        _LOGGER.debug("Next watering at %s", nxt)
+        self._schedule_unsub = async_track_point_in_utc_time(
+            self.hass, self._async_on_schedule, nxt
+        )
+
+    def _arm_retry(self) -> None:
+        self._cancel_schedule()
+        if self._unloaded:
+            return
+        self._schedule_unsub = async_call_later(
+            self.hass, RETRY_SECONDS, self._async_on_schedule
+        )
+
+    def _cancel_schedule(self) -> None:
+        if self._schedule_unsub is not None:
+            self._schedule_unsub()
+            self._schedule_unsub = None
+
+    async def _async_on_schedule(self, _now: datetime) -> None:
+        self._schedule_unsub = None
+        await self.async_run(manual=False)
+
+    async def _async_clear_running(self, _now: datetime) -> None:
+        self._busy_unsub = None
+        self.running = False
+        self._notify()
+
+    async def _async_save(self) -> None:
+        await self._store.async_save(
+            {
+                "schedule_anchor": (
+                    self.schedule_anchor.isoformat() if self.schedule_anchor else None
+                ),
+                "last_run": self._last_run.isoformat() if self._last_run else None,
+            }
+        )
+
+    def _notify(self) -> None:
+        for listener in list(self._listeners):
+            listener()
+
+
+def _parse_stored_time(value: object) -> datetime | None:
+    if not isinstance(value, str):
+        return None
+    return dt_util.parse_datetime(value)

@@ -1,0 +1,83 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Tuya watering",
+        "description": "Choose the LocalTuya number for run duration (DP 56). Duration and interval are stored here. They are sent to the device only when a run starts.",
+        "data": {
+          "name": "Name",
+          "entity_id": "Run duration",
+          "duration": "Run duration",
+          "interval": "Interval",
+          "reset_on_manual": "Manual run restarts the interval"
+        }
+      }
+    },
+    "error": {
+      "not_localtuya": "Select the LocalTuya number entity for run duration (DP 56).",
+      "unknown": "That entity is not a number entity.",
+      "already_in_use": "That entity is already used by another watering controller."
+    },
+    "abort": {
+      "already_configured": "This run duration entity is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Watering settings",
+        "description": "Saving these settings does not start the pump. With the interval restart on, a manual run moves the next automatic run by one full interval.",
+        "data": {
+          "entity_id": "Run duration",
+          "duration": "Run duration",
+          "interval": "Interval",
+          "reset_on_manual": "Manual run restarts the interval"
+        }
+      }
+    },
+    "error": {
+      "not_localtuya": "Select the LocalTuya number entity for run duration (DP 56).",
+      "unknown": "That entity is not a number entity.",
+      "already_in_use": "That entity is already used by another watering controller."
+    }
+  },
+  "entity": {
+    "button": {
+      "water_now": {
+        "name": "Water now"
+      }
+    },
+    "binary_sensor": {
+      "watering": {
+        "name": "Watering"
+      }
+    },
+    "number": {
+      "duration": {
+        "name": "Run duration"
+      },
+      "interval": {
+        "name": "Interval"
+      }
+    },
+    "switch": {
+      "reset_on_manual": {
+        "name": "Manual run restarts the interval"
+      }
+    },
+    "sensor": {
+      "next_watering": {
+        "name": "Next watering"
+      },
+      "last_watered": {
+        "name": "Last watered"
+      }
+    }
+  },
+  "services": {
+    "water_now": {
+      "name": "Water now",
+      "description": "Start one watering run. When Manual run restarts the interval is on, the next automatic run is one full interval after this request."
+    }
+  }
+}

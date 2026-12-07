@@ -1,0 +1,4 @@
+water_now:
+  target:
+    device:
+      integration: tuya_watering

@@ -1,0 +1,28 @@
+"""Constants for the Tuya Watering integration."""
+
+DOMAIN = "tuya_watering"
+
+CONF_ENTITY_ID = "entity_id"
+CONF_DURATION = "duration"
+CONF_INTERVAL = "interval"
+CONF_NAME = "name"
+CONF_RESET_ON_MANUAL = "reset_on_manual"
+
+DEFAULT_NAME = "Watering"
+DEFAULT_DURATION = 25
+DEFAULT_INTERVAL = 72
+DEFAULT_RESET_ON_MANUAL = True
+
+MIN_DURATION = 1
+MAX_DURATION = 600
+MIN_INTERVAL = 1
+MAX_INTERVAL = 360
+
+STARTUP_GRACE_SECONDS = 30
+RETRY_SECONDS = 300
+RUN_MARGIN_SECONDS = 1
+
+STORAGE_VERSION = 1
+SERVICE_WATER_NOW = "water_now"
+
+LOCALTUYA_DOMAIN = "localtuya"
