@@ -14,6 +14,7 @@ from homeassistant.helpers.event import (
     async_call_later,
     async_track_point_in_utc_time,
     async_track_state_change_event,
+    async_track_time_interval,
 )
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -47,6 +48,7 @@ from .schedule import (
     lower_limit_due,
     next_run_at,
     scheduled_run_action,
+    remaining_seconds,
     settle_elapsed,
 )
 
@@ -67,6 +69,8 @@ class WateringController:
         self.schedule_anchor: datetime | None = None
         self._last_run: datetime | None = None
         self.running = False
+        self._run_ends_at: datetime | None = None
+        self._tick_unsub: Callable[[], None] | None = None
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._listeners: list[Listener] = []
         self._schedule_unsub: Callable[[], None] | None = None
@@ -144,6 +148,13 @@ class WateringController:
         return self._last_run
 
     @property
+    def watering_remaining(self) -> int | None:
+        """Seconds left in the current run, or None when the pump is idle."""
+        if not self.running:
+            return None
+        return remaining_seconds(self._run_ends_at, dt_util.utcnow())
+
+    @property
     def next_run(self) -> datetime | None:
         """Time of the next scheduled request."""
         if self.schedule_anchor is None:
@@ -190,6 +201,9 @@ class WateringController:
         if self._busy_unsub is not None:
             self._busy_unsub()
             self._busy_unsub = None
+        self._cancel_countdown()
+        self._run_ends_at = None
+        self.running = False
 
     async def async_water_now(self) -> None:
         """Start one run from the button or service.
@@ -256,6 +270,8 @@ class WateringController:
         except HomeAssistantError:
             _LOGGER.exception("Writing run duration to %s failed", self.entity_id)
             self.running = False
+            self._run_ends_at = None
+            self._cancel_countdown()
             self._notify()
             if not self._unloaded:
                 if scheduled:
@@ -276,6 +292,8 @@ class WateringController:
             )
         await self._async_save()
         if not self._unloaded:
+            self._run_ends_at = now + timedelta(seconds=duration)
+            self._arm_countdown()
             self._arm_next()
             self._arm_settle_check()
             self._busy_unsub = async_call_later(
@@ -283,6 +301,7 @@ class WateringController:
             )
         else:
             self.running = False
+            self._run_ends_at = None
         self._notify()
         _LOGGER.info(
             "Started watering for %s seconds via %s. Next run at %s",
@@ -497,9 +516,32 @@ class WateringController:
         self._lower_retry_unsub = None
         await self._async_consider_lower_limit()
 
+    def _arm_countdown(self) -> None:
+        """Publish the remaining seconds once a second while a run is in progress."""
+        self._cancel_countdown()
+        if self._unloaded:
+            return
+        self._tick_unsub = async_track_time_interval(
+            self.hass, self._async_countdown_tick, timedelta(seconds=1)
+        )
+
+    def _cancel_countdown(self) -> None:
+        if self._tick_unsub is not None:
+            self._tick_unsub()
+            self._tick_unsub = None
+
+    @callback
+    def _async_countdown_tick(self, _now: datetime) -> None:
+        if not self.running:
+            self._cancel_countdown()
+            return
+        self._notify()
+
     async def _async_clear_running(self, _now: datetime) -> None:
         self._busy_unsub = None
         self.running = False
+        self._run_ends_at = None
+        self._cancel_countdown()
         self._notify()
 
     async def _async_save(self) -> None:

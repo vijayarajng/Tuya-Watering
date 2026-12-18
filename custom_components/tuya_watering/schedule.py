@@ -1,5 +1,6 @@
 """Schedule calculations with no Home Assistant imports."""
 
+import math
 from datetime import datetime, timedelta
 
 
@@ -11,6 +12,16 @@ def next_run_at(anchor: datetime, interval_hours: int) -> datetime:
 def is_due(anchor: datetime, interval_hours: int, now: datetime) -> bool:
     """Return whether a run is due at now."""
     return now >= next_run_at(anchor, interval_hours)
+
+
+def remaining_seconds(ends_at: datetime | None, now: datetime) -> int | None:
+    """Seconds left in a run, rounded up so the last partial second still shows."""
+    if ends_at is None:
+        return None
+    left = (ends_at - now).total_seconds()
+    if left <= 0:
+        return 0
+    return math.ceil(left)
 
 
 def settle_elapsed(last_run: datetime | None, now: datetime, settle_minutes: int) -> bool:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.const import UnitOfTime
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
@@ -24,6 +25,7 @@ async def async_setup_entry(
         [
             NextWateringSensor(controller),
             LastWateredSensor(controller),
+            WateringRemainingSensor(controller),
         ]
     )
 
@@ -60,3 +62,22 @@ class LastWateredSensor(TuyaWateringEntity, SensorEntity):
     def native_value(self) -> datetime | None:
         """Return the last successful request, if one has been sent."""
         return self.controller.last_run
+
+
+class WateringRemainingSensor(TuyaWateringEntity, SensorEntity):
+    """Seconds left in the current watering run."""
+
+    _attr_translation_key = "watering_remaining"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_suggested_display_precision = 0
+    _attr_icon = "mdi:timer-sand"
+
+    def __init__(self, controller: WateringController) -> None:
+        """Initialize the sensor."""
+        super().__init__(controller, "watering_remaining")
+
+    @property
+    def native_value(self) -> int | None:
+        """Return the seconds left, or None when no run is in progress."""
+        return self.controller.watering_remaining

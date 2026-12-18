@@ -90,6 +90,9 @@
       },
       "last_watered": {
         "name": "Last watered"
+      },
+      "watering_remaining": {
+        "name": "Watering remaining"
       }
     }
   },

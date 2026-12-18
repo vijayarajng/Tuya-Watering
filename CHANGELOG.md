@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.6
+
+- Watering remaining shows the seconds left in the current run and updates every second. It is empty while the pump is idle.
+
 ## 0.1.5
 
 - After the settle time, a reading that is still at or below the lower limit starts another run even when the number has not changed.

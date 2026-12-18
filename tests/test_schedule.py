@@ -106,6 +106,25 @@ class MoistureTest(unittest.TestCase):
         self.assertTrue(self.schedule.lower_limit_due(42, 42, settle_elapsed=True))
         self.assertFalse(self.schedule.lower_limit_due(42, 42, settle_elapsed=False))
 
+    def test_remaining_seconds_rounds_up_until_the_run_ends(self):
+        ends = datetime(2026, 12, 18, 8, 0, 25, tzinfo=UTC)
+        self.assertEqual(
+            self.schedule.remaining_seconds(ends, datetime(2026, 12, 18, 8, 0, 0, tzinfo=UTC)),
+            25,
+        )
+        self.assertEqual(
+            self.schedule.remaining_seconds(
+                ends, datetime(2026, 12, 18, 8, 0, 0, 200000, tzinfo=UTC)
+            ),
+            25,
+        )
+        self.assertEqual(
+            self.schedule.remaining_seconds(ends, datetime(2026, 12, 18, 8, 0, 24, tzinfo=UTC)),
+            1,
+        )
+        self.assertEqual(self.schedule.remaining_seconds(ends, ends), 0)
+        self.assertIsNone(self.schedule.remaining_seconds(None, ends))
+
 
 if __name__ == "__main__":
     unittest.main()
