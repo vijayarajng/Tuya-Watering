@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3
+
+- A repeated report of the same moisture number does not start another run.
+- If the pump cannot be written for a lower-limit run, that attempt retries without moving the interval timer.
+- A due interval after startup uses a moisture report published after startup, and keeps waiting while the only value is the restored one.
+- Moisture limits are ignored when the lower limit is not below the upper limit. The interval then waters on its own.
+
 ## 0.1.2
 
 - Optional moisture sensor with a lower limit, an upper limit, and a settle time in minutes.

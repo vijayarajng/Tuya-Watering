@@ -46,6 +46,7 @@ from .schedule import (
     is_due,
     lower_limit_due,
     next_run_at,
+    reading_changed,
     scheduled_run_action,
     settle_elapsed,
 )
@@ -73,8 +74,11 @@ class WateringController:
         self._unloaded = False
         self._lock = asyncio.Lock()
         self._moisture_unsub: Callable[[], None] | None = None
+        self._lower_retry_unsub: Callable[[], None] | None = None
         self._moisture_value: float | None = None
         self._moisture_fresh = False
+        self._started_at = dt_util.utcnow()
+        self._limits_warned = False
 
     @property
     def entity_id(self) -> str:
@@ -111,6 +115,22 @@ class WateringController:
     def settle_minutes(self) -> int:
         """Minutes after a run during which the lower limit cannot start another."""
         return int(self.entry.options.get(CONF_SETTLE_MINUTES, DEFAULT_SETTLE_MINUTES))
+
+    def _moisture_active(self) -> bool:
+        """Return whether moisture limits can decide a run."""
+        if self.moisture_entity_id is None:
+            return False
+        if self.lower_limit < self.upper_limit:
+            return True
+        if not self._limits_warned:
+            self._limits_warned = True
+            _LOGGER.error(
+                "Lower moisture limit %s is not below upper limit %s. "
+                "Moisture triggers are off and the interval waters on its own",
+                self.lower_limit,
+                self.upper_limit,
+            )
+        return False
 
     @property
     def reset_on_manual(self) -> bool:
@@ -163,6 +183,7 @@ class WateringController:
         if self._moisture_unsub is not None:
             self._moisture_unsub()
             self._moisture_unsub = None
+        self._cancel_lower_retry()
         if self._busy_unsub is not None:
             self._busy_unsub()
             self._busy_unsub = None
@@ -239,6 +260,7 @@ class WateringController:
                     self._arm_retry()
             return "failed"
 
+        self._cancel_lower_retry()
         now = dt_util.utcnow()
         self._last_run = now
         if self.schedule_anchor is not None:
@@ -276,10 +298,15 @@ class WateringController:
             return
         now = dt_util.utcnow()
         if is_due(self.schedule_anchor, self.interval_hours, now):
-            _LOGGER.info(
-                "Watering is due. Waiting %s seconds for the device, then starting one run",
-                STARTUP_GRACE_SECONDS,
-            )
+            if self._moisture_active():
+                _LOGGER.info(
+                    "Interval elapsed. The next check uses a moisture reading published after startup"
+                )
+            else:
+                _LOGGER.info(
+                    "Watering is due. Waiting %s seconds for the device, then starting one run",
+                    STARTUP_GRACE_SECONDS,
+                )
             self._schedule_unsub = async_call_later(
                 self.hass, STARTUP_GRACE_SECONDS, self._async_on_schedule
             )
@@ -309,8 +336,8 @@ class WateringController:
 
     async def _async_scheduled_check(self) -> None:
         """Apply the upper limit when the interval elapses."""
-        upper = self.upper_limit if self.moisture_entity_id else None
-        moisture = self._moisture_value if self._moisture_fresh else None
+        upper = self.upper_limit if self._moisture_active() else None
+        moisture = self._live_moisture()
         action = scheduled_run_action(moisture, upper)
         if action == "wait":
             _LOGGER.info(
@@ -358,6 +385,10 @@ class WateringController:
             self._moisture_value = None
             self._notify()
             return
+        old_state = event.data.get("old_state")
+        changed = reading_changed(
+            None if old_state is None else old_state.state, new_state.state
+        )
         self._moisture_fresh = True
         self._moisture_value = moisture
         self._notify()
@@ -367,19 +398,66 @@ class WateringController:
         ):
             await self._async_scheduled_check()
             return
+        if not changed:
+            _LOGGER.debug("Ignored a repeated moisture reading of %s", moisture)
+            return
+        await self._async_consider_lower_limit()
+
+    async def _async_consider_lower_limit(self) -> None:
+        """Start a run from the lower limit, and retry if the pump cannot be written."""
+        if not self._moisture_active():
+            return
         now = dt_util.utcnow()
-        if lower_limit_due(
-            moisture,
+        if not lower_limit_due(
+            self._live_moisture(),
             self.lower_limit,
             settle_elapsed=settle_elapsed(self._last_run, now, self.settle_minutes),
         ):
-            await self.async_run(manual=True)
             return
-        if not settle_elapsed(self._last_run, now, self.settle_minutes):
-            _LOGGER.debug(
-                "Lower limit ignored during the %s minute settle time",
-                self.settle_minutes,
-            )
+        result = await self.async_run(manual=True)
+        if result in ("unavailable", "failed"):
+            self._arm_lower_retry()
+
+    def _live_moisture(self) -> float | None:
+        """Return a reading published after this controller started.
+
+        The state restored at startup is ignored. A later write of that same
+        number counts, so the interval can proceed when the sensor is quiet.
+        """
+        if not self._moisture_active():
+            return None
+        if self._moisture_fresh:
+            return self._moisture_value
+        state = self.hass.states.get(self.moisture_entity_id)
+        if state is None or state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return None
+        updated = state.last_updated
+        if updated is None or updated < self._started_at:
+            return None
+        try:
+            moisture = float(state.state)
+        except (TypeError, ValueError):
+            return None
+        self._moisture_fresh = True
+        self._moisture_value = moisture
+        return moisture
+
+    def _arm_lower_retry(self) -> None:
+        self._cancel_lower_retry()
+        if self._unloaded:
+            return
+        self._lower_retry_unsub = async_call_later(
+            self.hass, RETRY_SECONDS, self._async_lower_retry
+        )
+
+    def _cancel_lower_retry(self) -> None:
+        if self._lower_retry_unsub is not None:
+            self._lower_retry_unsub()
+            self._lower_retry_unsub = None
+
+    async def _async_lower_retry(self, _now: datetime) -> None:
+        self._lower_retry_unsub = None
+        await self._async_consider_lower_limit()
 
     async def _async_clear_running(self, _now: datetime) -> None:
         self._busy_unsub = None

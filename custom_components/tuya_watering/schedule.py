@@ -23,6 +23,17 @@ def settle_elapsed(last_run: datetime | None, now: datetime, settle_minutes: int
     return now >= last_run + timedelta(minutes=settle_minutes)
 
 
+def reading_changed(old_state: str | None, new_state: str) -> bool:
+    """Return whether this publish is a new moisture number.
+
+    Attribute refreshes repeat the same state and must not start another run.
+    A report after the sensor was unavailable is a new reading.
+    """
+    if old_state is None or old_state in ("unavailable", "unknown"):
+        return True
+    return old_state != new_state
+
+
 def lower_limit_due(
     moisture: float | None, lower: float, *, settle_elapsed: bool
 ) -> bool:
