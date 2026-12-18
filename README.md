@@ -48,13 +48,13 @@ Leave operating mode on **manual**. Changing mode starts the pump, and this inte
 
 ## Behavior
 
-- **Water now** is a button on this device. One press writes DP 56 once, using the duration stored here. The button stays unavailable until that duration has elapsed, so a second press does not send another write.
+- **Water now** is a button on this device. One press writes DP 56 once, using the duration stored here. The button stays unavailable until that duration has elapsed, plus one extra second, so a second press does not send another write.
 - **Manual run restarts the interval** is on by default. With a 12 hour interval, a manual run 8 hours in moves the next automatic run to 12 hours after that press. Turn the switch off to leave the existing automatic time in place, which in that example would still be 4 hours later. A run started by the interval schedules the next one a full interval after itself. A run started by the lower moisture limit leaves the existing automatic time in place. Flipping the switch does not start the pump.
 - The first automatic run is one interval after you add the integration. Adding it does not water.
 - A Home Assistant restart or a LocalTuya reconnect arms the existing next-run time again. It waters only when that time has passed.
 - If a due run finds the duration entity unavailable, it retries every 5 minutes. The next-run time stays put until a write succeeds.
-- **Watering** is on for the configured duration after a successful write. The device has no running-state datapoint, so this is the estimated window, not pump feedback.
-- **Watering remaining** is the seconds left in that window. It updates every second and is empty while no run is in progress.
+- **Watering** turns on when a run starts and stays on for the configured duration. The device has no running-state datapoint, so this is the estimated window, not pump feedback.
+- **Watering remaining** is the seconds left in that duration. It starts with the run, updates every second, and is unknown when the duration ends.
 - A moisture sensor is optional. With one selected, a fresh reading at or below the lower limit starts a run. The same number can start that run again after the settle time if it is still at or below the lower limit. The interval still waters when it elapses if a fresh reading is below the upper limit, and skips that run when the reading is at or above the upper limit. A value restored at startup is ignored until the sensor publishes again. While the sensor is unavailable, the interval waits.
 - **Settle time** is minutes after any run during which the lower limit cannot start a run. The default is 60. When that time ends, the current reading is checked once. If it is still at or below the lower limit, one run starts. **Water now** is not held back by this wait. The interval timer is not blocked by it either.
 

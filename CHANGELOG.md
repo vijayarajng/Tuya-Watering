@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7
+
+- Watering remaining starts when the run starts and becomes unknown when the duration ends. Water now stays unavailable for one extra second after that.
+
 ## 0.1.6
 
 - Watering remaining shows the seconds left in the current run and updates every second. It is empty while the pump is idle.

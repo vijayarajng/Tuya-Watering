@@ -71,6 +71,7 @@ class WateringController:
         self.running = False
         self._run_ends_at: datetime | None = None
         self._tick_unsub: Callable[[], None] | None = None
+        self._duration_unsub: Callable[[], None] | None = None
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._listeners: list[Listener] = []
         self._schedule_unsub: Callable[[], None] | None = None
@@ -148,11 +149,21 @@ class WateringController:
         return self._last_run
 
     @property
+    def watering(self) -> bool:
+        """Return whether the configured watering duration is still in progress."""
+        if self._run_ends_at is None:
+            return False
+        return dt_util.utcnow() < self._run_ends_at
+
+    @property
     def watering_remaining(self) -> int | None:
-        """Seconds left in the current run, or None when the pump is idle."""
-        if not self.running:
+        """Seconds left in the current run, or None when the duration has ended."""
+        if self._run_ends_at is None:
             return None
-        return remaining_seconds(self._run_ends_at, dt_util.utcnow())
+        left = remaining_seconds(self._run_ends_at, dt_util.utcnow())
+        if left is None or left <= 0:
+            return None
+        return left
 
     @property
     def next_run(self) -> datetime | None:
@@ -198,10 +209,7 @@ class WateringController:
             self._moisture_unsub = None
         self._cancel_lower_retry()
         self._cancel_settle_check()
-        if self._busy_unsub is not None:
-            self._busy_unsub()
-            self._busy_unsub = None
-        self._cancel_countdown()
+        self._cancel_run_timers()
         self._run_ends_at = None
         self.running = False
 
@@ -257,7 +265,15 @@ class WateringController:
                     )
                 return "unavailable"
             self.running = True
+            self._run_ends_at = dt_util.utcnow() + timedelta(seconds=duration)
             self._cancel_schedule()
+            self._arm_countdown()
+            self._duration_unsub = async_call_later(
+                self.hass, duration, self._async_finish_duration
+            )
+            self._busy_unsub = async_call_later(
+                self.hass, duration + RUN_MARGIN_SECONDS, self._async_clear_running
+            )
 
         self._notify()
         try:
@@ -271,7 +287,7 @@ class WateringController:
             _LOGGER.exception("Writing run duration to %s failed", self.entity_id)
             self.running = False
             self._run_ends_at = None
-            self._cancel_countdown()
+            self._cancel_run_timers()
             self._notify()
             if not self._unloaded:
                 if scheduled:
@@ -292,16 +308,12 @@ class WateringController:
             )
         await self._async_save()
         if not self._unloaded:
-            self._run_ends_at = now + timedelta(seconds=duration)
-            self._arm_countdown()
             self._arm_next()
             self._arm_settle_check()
-            self._busy_unsub = async_call_later(
-                self.hass, duration + RUN_MARGIN_SECONDS, self._async_clear_running
-            )
         else:
             self.running = False
             self._run_ends_at = None
+            self._cancel_run_timers()
         self._notify()
         _LOGGER.info(
             "Started watering for %s seconds via %s. Next run at %s",
@@ -532,17 +544,38 @@ class WateringController:
 
     @callback
     def _async_countdown_tick(self, _now: datetime) -> None:
-        if not self.running:
+        if self.watering_remaining is None:
             self._cancel_countdown()
             return
+        self._notify()
+
+    async def _async_finish_duration(self, _now: datetime) -> None:
+        """Clear the countdown when the configured duration ends."""
+        self._duration_unsub = None
+        if self._run_ends_at is not None and dt_util.utcnow() < self._run_ends_at:
+            remaining = (self._run_ends_at - dt_util.utcnow()).total_seconds()
+            self._duration_unsub = async_call_later(
+                self.hass, max(remaining, 0.05), self._async_finish_duration
+            )
+            return
+        self._cancel_countdown()
         self._notify()
 
     async def _async_clear_running(self, _now: datetime) -> None:
         self._busy_unsub = None
         self.running = False
         self._run_ends_at = None
-        self._cancel_countdown()
+        self._cancel_run_timers()
         self._notify()
+
+    def _cancel_run_timers(self) -> None:
+        if self._busy_unsub is not None:
+            self._busy_unsub()
+            self._busy_unsub = None
+        if self._duration_unsub is not None:
+            self._duration_unsub()
+            self._duration_unsub = None
+        self._cancel_countdown()
 
     async def _async_save(self) -> None:
         await self._store.async_save(

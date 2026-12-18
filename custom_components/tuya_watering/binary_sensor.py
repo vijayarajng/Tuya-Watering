@@ -24,9 +24,9 @@ async def async_setup_entry(
 
 
 class WateringBinarySensor(TuyaWateringEntity, BinarySensorEntity):
-    """On for the configured duration after a successful request.
+    """On for the configured duration after a run starts.
 
-    This follows the write, not a pump-state datapoint. The device has none.
+    This follows the run start, not a pump-state datapoint. The device has none.
     """
 
     _attr_translation_key = "watering"
@@ -39,4 +39,4 @@ class WateringBinarySensor(TuyaWateringEntity, BinarySensorEntity):
     @property
     def is_on(self) -> bool:
         """Return the estimated run window."""
-        return self.controller.running
+        return self.controller.watering
