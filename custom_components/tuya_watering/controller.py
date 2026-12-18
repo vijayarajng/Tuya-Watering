@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Callable, Literal
 
 from homeassistant.const import ATTR_ENTITY_ID, STATE_UNAVAILABLE, STATE_UNKNOWN
@@ -75,8 +75,10 @@ class WateringController:
         self._lock = asyncio.Lock()
         self._moisture_unsub: Callable[[], None] | None = None
         self._lower_retry_unsub: Callable[[], None] | None = None
+        self._settle_unsub: Callable[[], None] | None = None
         self._moisture_value: float | None = None
         self._moisture_fresh = False
+        self._dry_during_settle = False
         self._started_at = dt_util.utcnow()
         self._limits_warned = False
 
@@ -174,6 +176,7 @@ class WateringController:
             self._last_run = None
             await self._async_save()
         self._listen_moisture()
+        self._arm_settle_check()
         self._arm_next()
 
     async def async_shutdown(self) -> None:
@@ -184,6 +187,7 @@ class WateringController:
             self._moisture_unsub()
             self._moisture_unsub = None
         self._cancel_lower_retry()
+        self._cancel_settle_check()
         if self._busy_unsub is not None:
             self._busy_unsub()
             self._busy_unsub = None
@@ -261,6 +265,7 @@ class WateringController:
             return "failed"
 
         self._cancel_lower_retry()
+        self._dry_during_settle = False
         now = dt_util.utcnow()
         self._last_run = now
         if self.schedule_anchor is not None:
@@ -273,6 +278,7 @@ class WateringController:
         await self._async_save()
         if not self._unloaded:
             self._arm_next()
+            self._arm_settle_check()
             self._busy_unsub = async_call_later(
                 self.hass, duration + RUN_MARGIN_SECONDS, self._async_clear_running
             )
@@ -401,6 +407,14 @@ class WateringController:
         if not changed:
             _LOGGER.debug("Ignored a repeated moisture reading of %s", moisture)
             return
+        if not settle_elapsed(self._last_run, dt_util.utcnow(), self.settle_minutes):
+            self._dry_during_settle = moisture <= self.lower_limit
+            if self._dry_during_settle:
+                _LOGGER.debug(
+                    "Moisture is %s during the settle time. It will be checked when the settle time ends",
+                    moisture,
+                )
+            return
         await self._async_consider_lower_limit()
 
     async def _async_consider_lower_limit(self) -> None:
@@ -441,6 +455,37 @@ class WateringController:
         self._moisture_fresh = True
         self._moisture_value = moisture
         return moisture
+
+    def _arm_settle_check(self) -> None:
+        """After a run, look once more if a new dry reading arrived during the wait."""
+        self._cancel_settle_check()
+        if (
+            self._unloaded
+            or not self._moisture_active()
+            or self._last_run is None
+            or self.settle_minutes <= 0
+        ):
+            return
+        remaining = (
+            self._last_run + timedelta(minutes=self.settle_minutes) - dt_util.utcnow()
+        ).total_seconds()
+        if remaining <= 0:
+            return
+        self._settle_unsub = async_call_later(
+            self.hass, remaining, self._async_settle_elapsed
+        )
+
+    def _cancel_settle_check(self) -> None:
+        if self._settle_unsub is not None:
+            self._settle_unsub()
+            self._settle_unsub = None
+
+    async def _async_settle_elapsed(self, _now: datetime) -> None:
+        self._settle_unsub = None
+        if not self._dry_during_settle:
+            return
+        self._dry_during_settle = False
+        await self._async_consider_lower_limit()
 
     def _arm_lower_retry(self) -> None:
         self._cancel_lower_retry()

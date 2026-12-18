@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.4
+
+- A new dry reading that arrives during the settle time is checked once when that time ends. The same moisture number still does not start another run.
+- Water now is not held back by the settle time. A second press works as soon as the run duration ends.
+
 ## 0.1.3
 
 - A repeated report of the same moisture number does not start another run.

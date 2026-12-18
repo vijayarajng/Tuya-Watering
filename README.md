@@ -55,7 +55,7 @@ Leave operating mode on **manual**. Changing mode starts the pump, and this inte
 - If a due run finds the duration entity unavailable, it retries every 5 minutes. The next-run time stays put until a write succeeds.
 - **Watering** is on for the configured duration after a successful write. The device has no running-state datapoint, so this is the estimated window, not pump feedback.
 - A moisture sensor is optional. With one selected, a new reading at or below the lower limit starts a run. The interval still waters when it elapses if a new reading is below the upper limit, and skips that run when the reading is at or above the upper limit. A value restored at startup is ignored until the sensor publishes again. While the sensor is unavailable, the interval waits.
-- **Settle time** is minutes after any run during which a dry reading cannot start another lower-limit run. The default is 60. Set it long enough for the probe to notice the water. The interval timer is not blocked by the settle time.
+- **Settle time** is minutes after any run during which the lower limit cannot start a run. The default is 60. A repeated report of the same number never starts one. A new dry number that arrives during the wait is checked once when the wait ends. **Water now** is not held back by this wait. The interval timer is not blocked by it either.
 
 Leave the moisture sensor empty to keep the interval as the only automatic trigger. The default limits are 40% and 80% and do nothing until a sensor is selected.
 
