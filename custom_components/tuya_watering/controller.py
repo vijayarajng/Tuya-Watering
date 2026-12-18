@@ -46,7 +46,6 @@ from .schedule import (
     is_due,
     lower_limit_due,
     next_run_at,
-    reading_changed,
     scheduled_run_action,
     settle_elapsed,
 )
@@ -55,6 +54,7 @@ _LOGGER = logging.getLogger(__name__)
 
 Listener = Callable[[], None]
 RunResult = Literal["started", "busy", "unavailable", "failed"]
+RunSource = Literal["manual", "schedule", "lower_limit"]
 
 
 class WateringController:
@@ -78,7 +78,6 @@ class WateringController:
         self._settle_unsub: Callable[[], None] | None = None
         self._moisture_value: float | None = None
         self._moisture_fresh = False
-        self._dry_during_settle = False
         self._started_at = dt_util.utcnow()
         self._limits_warned = False
 
@@ -198,7 +197,7 @@ class WateringController:
         A press during an estimated run is ignored. That replaces the script
         blueprint lockout.
         """
-        result = await self.async_run(manual=True)
+        result = await self.async_run(source="manual")
         if result in ("busy", "started"):
             return
         if result == "unavailable":
@@ -207,8 +206,9 @@ class WateringController:
             )
         raise HomeAssistantError("Watering was not started.")
 
-    async def async_run(self, *, manual: bool) -> RunResult:
+    async def async_run(self, *, source: RunSource) -> RunResult:
         """Write the configured duration once."""
+        scheduled = source == "schedule"
         async with self._lock:
             if self._unloaded:
                 return "unavailable"
@@ -225,22 +225,22 @@ class WateringController:
                     MIN_DURATION,
                     MAX_DURATION,
                 )
-                if not manual and not self._unloaded:
+                if scheduled and not self._unloaded:
                     self._arm_retry()
                 return "failed"
             if not self._source_available():
-                if manual:
-                    _LOGGER.error(
-                        "Watering was not started because %s is unavailable",
-                        self.entity_id,
-                    )
-                else:
+                if scheduled:
                     _LOGGER.warning(
                         "%s is unavailable. Retrying the due watering in %s seconds",
                         self.entity_id,
                         RETRY_SECONDS,
                     )
                     self._arm_retry()
+                else:
+                    _LOGGER.error(
+                        "Watering was not started because %s is unavailable",
+                        self.entity_id,
+                    )
                 return "unavailable"
             self.running = True
             self._cancel_schedule()
@@ -258,21 +258,20 @@ class WateringController:
             self.running = False
             self._notify()
             if not self._unloaded:
-                if manual:
-                    self._arm_next()
-                else:
+                if scheduled:
                     self._arm_retry()
+                else:
+                    self._arm_next()
             return "failed"
 
         self._cancel_lower_retry()
-        self._dry_during_settle = False
         now = dt_util.utcnow()
         self._last_run = now
-        if self.schedule_anchor is not None:
+        if self.schedule_anchor is not None and source != "lower_limit":
             self.schedule_anchor = anchor_after_run(
                 self.schedule_anchor,
                 now,
-                manual=manual,
+                manual=source == "manual",
                 reset_on_manual=self.reset_on_manual,
             )
         await self._async_save()
@@ -363,7 +362,7 @@ class WateringController:
                 upper,
             )
             return
-        await self.async_run(manual=False)
+        await self.async_run(source="schedule")
 
     def _listen_moisture(self) -> None:
         if self.moisture_entity_id is None:
@@ -391,10 +390,6 @@ class WateringController:
             self._moisture_value = None
             self._notify()
             return
-        old_state = event.data.get("old_state")
-        changed = reading_changed(
-            None if old_state is None else old_state.state, new_state.state
-        )
         self._moisture_fresh = True
         self._moisture_value = moisture
         self._notify()
@@ -404,22 +399,23 @@ class WateringController:
         ):
             await self._async_scheduled_check()
             return
-        if not changed:
-            _LOGGER.debug("Ignored a repeated moisture reading of %s", moisture)
-            return
         if not settle_elapsed(self._last_run, dt_util.utcnow(), self.settle_minutes):
-            self._dry_during_settle = moisture <= self.lower_limit
-            if self._dry_during_settle:
-                _LOGGER.debug(
-                    "Moisture is %s during the settle time. It will be checked when the settle time ends",
-                    moisture,
-                )
+            _LOGGER.debug(
+                "Moisture is %s during the settle time. It will be checked when the settle time ends",
+                moisture,
+            )
             return
         await self._async_consider_lower_limit()
 
     async def _async_consider_lower_limit(self) -> None:
         """Start a run from the lower limit, and retry if the pump cannot be written."""
         if not self._moisture_active():
+            return
+        if (
+            self.schedule_anchor is not None
+            and is_due(self.schedule_anchor, self.interval_hours, dt_util.utcnow())
+        ):
+            await self._async_scheduled_check()
             return
         now = dt_util.utcnow()
         if not lower_limit_due(
@@ -428,7 +424,7 @@ class WateringController:
             settle_elapsed=settle_elapsed(self._last_run, now, self.settle_minutes),
         ):
             return
-        result = await self.async_run(manual=True)
+        result = await self.async_run(source="lower_limit")
         if result in ("unavailable", "failed"):
             self._arm_lower_retry()
 
@@ -457,7 +453,7 @@ class WateringController:
         return moisture
 
     def _arm_settle_check(self) -> None:
-        """After a run, look once more if a new dry reading arrived during the wait."""
+        """When the settle time ends, check whether the current reading is still dry."""
         self._cancel_settle_check()
         if (
             self._unloaded
@@ -482,9 +478,6 @@ class WateringController:
 
     async def _async_settle_elapsed(self, _now: datetime) -> None:
         self._settle_unsub = None
-        if not self._dry_during_settle:
-            return
-        self._dry_during_settle = False
         await self._async_consider_lower_limit()
 
     def _arm_lower_retry(self) -> None:

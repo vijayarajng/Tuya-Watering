@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.5
+
+- After the settle time, a reading that is still at or below the lower limit starts another run even when the number has not changed.
+- A lower-limit run leaves the existing automatic schedule in place. The manual-run switch applies only to Water now.
+
 ## 0.1.4
 
 - A new dry reading that arrives during the settle time is checked once when that time ends. The same moisture number still does not start another run.

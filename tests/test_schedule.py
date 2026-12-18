@@ -102,11 +102,9 @@ class MoistureTest(unittest.TestCase):
     def test_a_missing_reading_does_not_trip_the_lower_limit(self):
         self.assertFalse(self.schedule.lower_limit_due(None, 40, settle_elapsed=True))
 
-    def test_a_repeated_reading_is_not_a_new_trigger(self):
-        self.assertFalse(self.schedule.reading_changed("42", "42"))
-        self.assertTrue(self.schedule.reading_changed("42", "41"))
-        self.assertTrue(self.schedule.reading_changed("unavailable", "42"))
-        self.assertTrue(self.schedule.reading_changed(None, "42"))
+    def test_an_unchanged_dry_reading_can_trip_the_lower_limit_after_settle(self):
+        self.assertTrue(self.schedule.lower_limit_due(42, 42, settle_elapsed=True))
+        self.assertFalse(self.schedule.lower_limit_due(42, 42, settle_elapsed=False))
 
 
 if __name__ == "__main__":
