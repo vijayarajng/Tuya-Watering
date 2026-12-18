@@ -22,18 +22,29 @@ from .const import (
     CONF_DURATION,
     CONF_ENTITY_ID,
     CONF_INTERVAL,
+    CONF_LOWER_LIMIT,
+    CONF_MOISTURE_ENTITY,
     CONF_NAME,
     CONF_RESET_ON_MANUAL,
+    CONF_SETTLE_MINUTES,
+    CONF_UPPER_LIMIT,
     DEFAULT_DURATION,
     DEFAULT_INTERVAL,
+    DEFAULT_LOWER_LIMIT,
     DEFAULT_NAME,
     DEFAULT_RESET_ON_MANUAL,
+    DEFAULT_SETTLE_MINUTES,
+    DEFAULT_UPPER_LIMIT,
     DOMAIN,
     LOCALTUYA_DOMAIN,
     MAX_DURATION,
     MAX_INTERVAL,
+    MAX_LIMIT,
+    MAX_SETTLE_MINUTES,
     MIN_DURATION,
     MIN_INTERVAL,
+    MIN_LIMIT,
+    MIN_SETTLE_MINUTES,
 )
 
 _ENTITY_SELECTOR = EntitySelector(
@@ -65,17 +76,53 @@ def _interval_selector() -> NumberSelector:
     )
 
 
-def _settings_schema() -> vol.Schema:
-    return vol.Schema(
-        {
-            vol.Required(CONF_ENTITY_ID): _ENTITY_SELECTOR,
-            vol.Required(CONF_DURATION, default=DEFAULT_DURATION): _duration_selector(),
-            vol.Required(CONF_INTERVAL, default=DEFAULT_INTERVAL): _interval_selector(),
-            vol.Required(
-                CONF_RESET_ON_MANUAL, default=DEFAULT_RESET_ON_MANUAL
-            ): BooleanSelector(),
-        }
+def _percent_selector() -> NumberSelector:
+    return NumberSelector(
+        NumberSelectorConfig(
+            min=MIN_LIMIT,
+            max=MAX_LIMIT,
+            step=1,
+            mode=NumberSelectorMode.BOX,
+            unit_of_measurement="%",
+        )
     )
+
+
+def _settle_selector() -> NumberSelector:
+    return NumberSelector(
+        NumberSelectorConfig(
+            min=MIN_SETTLE_MINUTES,
+            max=MAX_SETTLE_MINUTES,
+            step=1,
+            mode=NumberSelectorMode.BOX,
+            unit_of_measurement="min",
+        )
+    )
+
+
+def _moisture_selector() -> EntitySelector:
+    return EntitySelector(EntitySelectorConfig(domain="sensor"))
+
+
+def _setting_fields() -> dict:
+    return {
+        vol.Required(CONF_ENTITY_ID): _ENTITY_SELECTOR,
+        vol.Required(CONF_DURATION, default=DEFAULT_DURATION): _duration_selector(),
+        vol.Required(CONF_INTERVAL, default=DEFAULT_INTERVAL): _interval_selector(),
+        vol.Required(
+            CONF_RESET_ON_MANUAL, default=DEFAULT_RESET_ON_MANUAL
+        ): BooleanSelector(),
+        vol.Optional(CONF_MOISTURE_ENTITY): _moisture_selector(),
+        vol.Required(CONF_LOWER_LIMIT, default=DEFAULT_LOWER_LIMIT): _percent_selector(),
+        vol.Required(CONF_UPPER_LIMIT, default=DEFAULT_UPPER_LIMIT): _percent_selector(),
+        vol.Required(
+            CONF_SETTLE_MINUTES, default=DEFAULT_SETTLE_MINUTES
+        ): _settle_selector(),
+    }
+
+
+def _settings_schema() -> vol.Schema:
+    return vol.Schema(_setting_fields())
 
 
 def _validate(hass, user_input: dict[str, Any], current_entry_id: str | None) -> dict[str, str]:
@@ -96,6 +143,10 @@ def _validate(hass, user_input: dict[str, Any], current_entry_id: str | None) ->
         if configured == entity_id:
             errors[CONF_ENTITY_ID] = "already_in_use"
             return errors
+    lower = int(user_input[CONF_LOWER_LIMIT])
+    upper = int(user_input[CONF_UPPER_LIMIT])
+    if lower >= upper:
+        errors[CONF_LOWER_LIMIT] = "lower_above_upper"
     return errors
 
 
@@ -105,6 +156,10 @@ def _options_from_input(user_input: dict[str, Any]) -> dict[str, Any]:
         CONF_DURATION: int(user_input[CONF_DURATION]),
         CONF_INTERVAL: int(user_input[CONF_INTERVAL]),
         CONF_RESET_ON_MANUAL: bool(user_input[CONF_RESET_ON_MANUAL]),
+        CONF_MOISTURE_ENTITY: user_input.get(CONF_MOISTURE_ENTITY) or "",
+        CONF_LOWER_LIMIT: int(user_input[CONF_LOWER_LIMIT]),
+        CONF_UPPER_LIMIT: int(user_input[CONF_UPPER_LIMIT]),
+        CONF_SETTLE_MINUTES: int(user_input[CONF_SETTLE_MINUTES]),
     }
 
 
@@ -133,12 +188,7 @@ class TuyaWateringConfigFlow(ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_NAME, default=DEFAULT_NAME): TextSelector(),
-                    vol.Required(CONF_ENTITY_ID): _ENTITY_SELECTOR,
-                    vol.Required(CONF_DURATION, default=DEFAULT_DURATION): _duration_selector(),
-                    vol.Required(CONF_INTERVAL, default=DEFAULT_INTERVAL): _interval_selector(),
-                    vol.Required(
-                        CONF_RESET_ON_MANUAL, default=DEFAULT_RESET_ON_MANUAL
-                    ): BooleanSelector(),
+                    **_setting_fields(),
                 }
             ),
             errors=errors,
@@ -175,6 +225,12 @@ class TuyaWateringOptionsFlow(OptionsFlow):
                     CONF_INTERVAL: options.get(CONF_INTERVAL, DEFAULT_INTERVAL),
                     CONF_RESET_ON_MANUAL: options.get(
                         CONF_RESET_ON_MANUAL, DEFAULT_RESET_ON_MANUAL
+                    ),
+                    CONF_MOISTURE_ENTITY: options.get(CONF_MOISTURE_ENTITY) or "",
+                    CONF_LOWER_LIMIT: options.get(CONF_LOWER_LIMIT, DEFAULT_LOWER_LIMIT),
+                    CONF_UPPER_LIMIT: options.get(CONF_UPPER_LIMIT, DEFAULT_UPPER_LIMIT),
+                    CONF_SETTLE_MINUTES: options.get(
+                        CONF_SETTLE_MINUTES, DEFAULT_SETTLE_MINUTES
                     ),
                 },
             ),

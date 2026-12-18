@@ -13,6 +13,40 @@ def is_due(anchor: datetime, interval_hours: int, now: datetime) -> bool:
     return now >= next_run_at(anchor, interval_hours)
 
 
+def settle_elapsed(last_run: datetime | None, now: datetime, settle_minutes: int) -> bool:
+    """Return whether the post-run settle window has finished.
+
+    A missing last run, or a settle time of zero, does not block the lower limit.
+    """
+    if last_run is None or settle_minutes <= 0:
+        return True
+    return now >= last_run + timedelta(minutes=settle_minutes)
+
+
+def lower_limit_due(
+    moisture: float | None, lower: float, *, settle_elapsed: bool
+) -> bool:
+    """Return whether a fresh reading should start a run from the lower limit."""
+    if moisture is None or not settle_elapsed:
+        return False
+    return moisture <= lower
+
+
+def scheduled_run_action(moisture: float | None, upper: float | None) -> str:
+    """Return what the interval timer should do.
+
+    ``upper`` is None when no moisture sensor is configured. ``moisture`` is
+    None when the sensor has no reading published since it last returned.
+    """
+    if upper is None:
+        return "water"
+    if moisture is None:
+        return "wait"
+    if moisture >= upper:
+        return "skip"
+    return "water"
+
+
 def anchor_after_run(
     schedule_anchor: datetime,
     now: datetime,

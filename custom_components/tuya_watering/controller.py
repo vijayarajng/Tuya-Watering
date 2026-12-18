@@ -10,7 +10,11 @@ from typing import Callable, Literal
 from homeassistant.const import ATTR_ENTITY_ID, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
-from homeassistant.helpers.event import async_call_later, async_track_point_in_utc_time
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_point_in_utc_time,
+    async_track_state_change_event,
+)
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -18,10 +22,17 @@ from .const import (
     CONF_DURATION,
     CONF_ENTITY_ID,
     CONF_INTERVAL,
+    CONF_LOWER_LIMIT,
+    CONF_MOISTURE_ENTITY,
     CONF_RESET_ON_MANUAL,
+    CONF_SETTLE_MINUTES,
+    CONF_UPPER_LIMIT,
     DEFAULT_DURATION,
     DEFAULT_INTERVAL,
+    DEFAULT_LOWER_LIMIT,
     DEFAULT_RESET_ON_MANUAL,
+    DEFAULT_SETTLE_MINUTES,
+    DEFAULT_UPPER_LIMIT,
     DOMAIN,
     MAX_DURATION,
     MIN_DURATION,
@@ -30,7 +41,14 @@ from .const import (
     STARTUP_GRACE_SECONDS,
     STORAGE_VERSION,
 )
-from .schedule import anchor_after_run, is_due, next_run_at
+from .schedule import (
+    anchor_after_run,
+    is_due,
+    lower_limit_due,
+    next_run_at,
+    scheduled_run_action,
+    settle_elapsed,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -54,6 +72,9 @@ class WateringController:
         self._busy_unsub: Callable[[], None] | None = None
         self._unloaded = False
         self._lock = asyncio.Lock()
+        self._moisture_unsub: Callable[[], None] | None = None
+        self._moisture_value: float | None = None
+        self._moisture_fresh = False
 
     @property
     def entity_id(self) -> str:
@@ -69,6 +90,27 @@ class WateringController:
     def interval_hours(self) -> int:
         """Configured hours between runs."""
         return int(self.entry.options.get(CONF_INTERVAL, DEFAULT_INTERVAL))
+
+    @property
+    def moisture_entity_id(self) -> str | None:
+        """Optional moisture sensor. Empty means the interval waters on its own."""
+        value = self.entry.options.get(CONF_MOISTURE_ENTITY) or ""
+        return value or None
+
+    @property
+    def lower_limit(self) -> float:
+        """Moisture at or below this starts a run before the interval."""
+        return float(self.entry.options.get(CONF_LOWER_LIMIT, DEFAULT_LOWER_LIMIT))
+
+    @property
+    def upper_limit(self) -> float:
+        """The interval waters only when a fresh reading is below this."""
+        return float(self.entry.options.get(CONF_UPPER_LIMIT, DEFAULT_UPPER_LIMIT))
+
+    @property
+    def settle_minutes(self) -> int:
+        """Minutes after a run during which the lower limit cannot start another."""
+        return int(self.entry.options.get(CONF_SETTLE_MINUTES, DEFAULT_SETTLE_MINUTES))
 
     @property
     def reset_on_manual(self) -> bool:
@@ -111,12 +153,16 @@ class WateringController:
             self.schedule_anchor = dt_util.utcnow()
             self._last_run = None
             await self._async_save()
+        self._listen_moisture()
         self._arm_next()
 
     async def async_shutdown(self) -> None:
         """Cancel timers. A write already in flight may still finish."""
         self._unloaded = True
         self._cancel_schedule()
+        if self._moisture_unsub is not None:
+            self._moisture_unsub()
+            self._moisture_unsub = None
         if self._busy_unsub is not None:
             self._busy_unsub()
             self._busy_unsub = None
@@ -259,7 +305,81 @@ class WateringController:
 
     async def _async_on_schedule(self, _now: datetime) -> None:
         self._schedule_unsub = None
+        await self._async_scheduled_check()
+
+    async def _async_scheduled_check(self) -> None:
+        """Apply the upper limit when the interval elapses."""
+        upper = self.upper_limit if self.moisture_entity_id else None
+        moisture = self._moisture_value if self._moisture_fresh else None
+        action = scheduled_run_action(moisture, upper)
+        if action == "wait":
+            _LOGGER.info(
+                "Interval elapsed and %s has no reading since it returned. Waiting",
+                self.moisture_entity_id,
+            )
+            self._arm_retry()
+            return
+        if action == "skip":
+            self.schedule_anchor = dt_util.utcnow()
+            await self._async_save()
+            self._arm_next()
+            self._notify()
+            _LOGGER.info(
+                "Skipped the scheduled run because moisture is %s, at or above %s",
+                moisture,
+                upper,
+            )
+            return
         await self.async_run(manual=False)
+
+    def _listen_moisture(self) -> None:
+        if self.moisture_entity_id is None:
+            return
+        self._moisture_unsub = async_track_state_change_event(
+            self.hass,
+            [self.moisture_entity_id],
+            self._async_moisture_event,
+        )
+
+    async def _async_moisture_event(self, event) -> None:
+        """Handle one published moisture value. Restored state does not arrive here."""
+        if self._unloaded:
+            return
+        new_state = event.data.get("new_state")
+        if new_state is None or new_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            self._moisture_fresh = False
+            self._moisture_value = None
+            self._notify()
+            return
+        try:
+            moisture = float(new_state.state)
+        except (TypeError, ValueError):
+            self._moisture_fresh = False
+            self._moisture_value = None
+            self._notify()
+            return
+        self._moisture_fresh = True
+        self._moisture_value = moisture
+        self._notify()
+        if (
+            self.schedule_anchor is not None
+            and is_due(self.schedule_anchor, self.interval_hours, dt_util.utcnow())
+        ):
+            await self._async_scheduled_check()
+            return
+        now = dt_util.utcnow()
+        if lower_limit_due(
+            moisture,
+            self.lower_limit,
+            settle_elapsed=settle_elapsed(self._last_run, now, self.settle_minutes),
+        ):
+            await self.async_run(manual=True)
+            return
+        if not settle_elapsed(self._last_run, now, self.settle_minutes):
+            _LOGGER.debug(
+                "Lower limit ignored during the %s minute settle time",
+                self.settle_minutes,
+            )
 
     async def _async_clear_running(self, _now: datetime) -> None:
         self._busy_unsub = None

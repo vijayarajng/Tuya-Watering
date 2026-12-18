@@ -9,14 +9,19 @@
           "entity_id": "Run duration",
           "duration": "Run duration",
           "interval": "Interval",
-          "reset_on_manual": "Manual run restarts the interval"
+          "reset_on_manual": "Manual run restarts the interval",
+          "moisture_entity": "Moisture sensor",
+          "lower_limit": "Lower moisture limit",
+          "upper_limit": "Upper moisture limit",
+          "settle_minutes": "Settle time"
         }
       }
     },
     "error": {
       "not_localtuya": "Select the LocalTuya number entity for run duration (DP 56).",
       "unknown": "That entity is not a number entity.",
-      "already_in_use": "That entity is already used by another watering controller."
+      "already_in_use": "That entity is already used by another watering controller.",
+      "lower_above_upper": "The lower limit must be below the upper limit."
     },
     "abort": {
       "already_configured": "This run duration entity is already configured."
@@ -31,14 +36,19 @@
           "entity_id": "Run duration",
           "duration": "Run duration",
           "interval": "Interval",
-          "reset_on_manual": "Manual run restarts the interval"
+          "reset_on_manual": "Manual run restarts the interval",
+          "moisture_entity": "Moisture sensor",
+          "lower_limit": "Lower moisture limit",
+          "upper_limit": "Upper moisture limit",
+          "settle_minutes": "Settle time"
         }
       }
     },
     "error": {
       "not_localtuya": "Select the LocalTuya number entity for run duration (DP 56).",
       "unknown": "That entity is not a number entity.",
-      "already_in_use": "That entity is already used by another watering controller."
+      "already_in_use": "That entity is already used by another watering controller.",
+      "lower_above_upper": "The lower limit must be below the upper limit."
     }
   },
   "entity": {
@@ -58,6 +68,15 @@
       },
       "interval": {
         "name": "Interval"
+      },
+      "lower_limit": {
+        "name": "Lower moisture limit"
+      },
+      "upper_limit": {
+        "name": "Upper moisture limit"
+      },
+      "settle_minutes": {
+        "name": "Settle time"
       }
     },
     "switch": {

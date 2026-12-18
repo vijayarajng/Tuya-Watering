@@ -71,5 +71,37 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(self.schedule.next_run_at(kept, 12), anchor + timedelta(hours=12))
 
 
+class MoistureTest(unittest.TestCase):
+    def setUp(self):
+        self.schedule = _schedule()
+
+    def test_settle_time_blocks_then_allows_the_lower_limit(self):
+        last = datetime(2026, 12, 18, 8, 0, tzinfo=UTC)
+        during = last + timedelta(minutes=30)
+        after = last + timedelta(minutes=60)
+        self.assertFalse(self.schedule.settle_elapsed(last, during, 60))
+        self.assertTrue(self.schedule.settle_elapsed(last, after, 60))
+        self.assertFalse(
+            self.schedule.lower_limit_due(39, 40, settle_elapsed=False)
+        )
+        self.assertTrue(self.schedule.lower_limit_due(40, 40, settle_elapsed=True))
+        self.assertFalse(self.schedule.lower_limit_due(41, 40, settle_elapsed=True))
+
+    def test_zero_settle_time_does_not_block(self):
+        last = datetime(2026, 12, 18, 8, 0, tzinfo=UTC)
+        self.assertTrue(
+            self.schedule.settle_elapsed(last, last + timedelta(seconds=1), 0)
+        )
+
+    def test_timer_uses_the_upper_limit_and_waits_without_a_fresh_reading(self):
+        self.assertEqual(self.schedule.scheduled_run_action(None, None), "water")
+        self.assertEqual(self.schedule.scheduled_run_action(None, 80), "wait")
+        self.assertEqual(self.schedule.scheduled_run_action(79, 80), "water")
+        self.assertEqual(self.schedule.scheduled_run_action(80, 80), "skip")
+
+    def test_a_missing_reading_does_not_trip_the_lower_limit(self):
+        self.assertFalse(self.schedule.lower_limit_due(None, 40, settle_elapsed=True))
+
+
 if __name__ == "__main__":
     unittest.main()
